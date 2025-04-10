@@ -74,6 +74,7 @@ parser.add_argument("--cluster_factor", type=int, default=3, help="mask cluterin
 parser.add_argument("--epoch_iter", type=int, default=2000, help="for pretraining, how many iterations to verify and save models")
 
 # fine-tuning arguments
+parser.add_argument("--pretrained_mdl_type", type=str, default="ast", help="the pretrained model type, ast or uaskd", choices=["ast", "uaskd", "meldinosr"])
 parser.add_argument("--pretrained_mdl_path", type=str, default=None, help="the ssl pretrained models path")
 parser.add_argument("--head_lr", type=int, default=1, help="the factor of mlp-head_lr/lr, used in some fine-tuning experiments only")
 parser.add_argument("--noise", help='if augment noise in finetuning', type=ast.literal_eval)
@@ -120,6 +121,11 @@ val_loader = torch.utils.data.DataLoader(
     batch_size=args.batch_size * 2, shuffle=False, num_workers=args.num_workers, pin_memory=False)
 
 print('Now train with {:s} with {:d} training samples, evaluate with {:d} samples'.format(args.dataset, len(train_loader.dataset), len(val_loader.dataset)))
+
+if args.pretrained_mdl_type == 'uaskd':
+    from models import UASKDWrapper as ASTModel
+elif args.pretrained_mdl_type == 'meldinosr':
+    from models import MelDinosrWrapper as ASTModel
 
 # in the pretraining stage
 if 'pretrain' in args.task:
