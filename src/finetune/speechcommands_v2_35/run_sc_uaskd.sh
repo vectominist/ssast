@@ -5,8 +5,8 @@
 #SBATCH --qos=regular
 #SBATCH --gres=gpu:1
 #SBATCH --nodes=1
-#SBATCH --partition=a5
-#SBATCH --mem=32GB
+#SBATCH --partition=2080
+#SBATCH --mem=16GB
 
 ## Set the python environment you want to use for your code
 PYTHON_VIRTUAL_ENVIRONMENT=s3prl-a6-py39
@@ -14,22 +14,6 @@ CONDA_ROOT=/data/sls/r/u/hengjui/home/miniconda3
 source ${CONDA_ROOT}/etc/profile.d/conda.sh
 conda activate $PYTHON_VIRTUAL_ENVIRONMENT
 
-# # prep speechcommands dataset and download the pretrained model
-# if [ -e data/datafiles ]
-# then
-#     echo "speechcommands already downloaded and processed."
-# else
-#     python prep_sc.py
-# fi
-# if [ -e SSAST-Base-Frame-400.pth ]
-# then
-#     echo "pretrained model already downloaded."
-# else
-#     wget https://www.dropbox.com/s/nx6nl4d4bl71sm8/SSAST-Base-Frame-400.pth?dl=1 -O SSAST-Base-Frame-400.pth
-# fi
-
-# pretrain_exp=
-# pretrain_model=SSAST-Base-Frame-400
 model_name=$1
 pretrained_mdl_path=/data/sls/scratch/hengjui/exp/uaskd_exp/${model_name}/checkpoint_last.pt
 exp_dir=/data/sls/scratch/hengjui/exp/ssast_ft_exp

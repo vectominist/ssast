@@ -6,7 +6,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --nodes=1
 #SBATCH --partition=2080
-#SBATCH --mem=32GB
+#SBATCH --mem=16GB
 
 # set -x
 # comment this line if not running on sls cluster
@@ -23,16 +23,6 @@ conda activate $PYTHON_VIRTUAL_ENVIRONMENT
 
 mkdir -p log
 
-# if [ -e SSAST-Base-Patch-400.pth ]
-# then
-#     echo "pretrained model already downloaded."
-# else
-#     wget https://www.dropbox.com/s/ewrzpco95n9jdz6/SSAST-Base-Patch-400.pth?dl=1 -O SSAST-Base-Patch-400.pth
-# fi
-
-# pretrain_exp=
-# pretrain_model=SSAST-Base-Patch-400
-# pretrain_path=./${pretrain_exp}/${pretrain_model}.pth
 model_name=$1
 pretrained_mdl_path=/data/sls/scratch/hengjui/exp/ast_exp/${model_name}/checkpoint_last.pt
 exp_dir=/data/sls/scratch/hengjui/exp/ssast_ft_exp
@@ -46,7 +36,7 @@ noise=False
 
 task=ft_avgtok
 model_size=base
-head_lr=100  # small models require larger head_lr
+head_lr=1  # small models require larger head_lr
 warmup=True
 
 if [ $set == b ]
@@ -65,7 +55,7 @@ then
   epoch=5
   lr_sch_start=2
   lr_sch_step=1
-  batch_size=12
+  batch_size=48  # requires 4 gpus
   tr_data=/data/sls/scratch/yuangong/aed-pc/src/enhance_label/datafiles_local/whole_train_data.json
 fi
 

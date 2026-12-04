@@ -1,0 +1,61 @@
+#!/bin/bash
+#SBATCH -J ks2_ft              # Your job name to be displayed by squeue
+#SBATCH -o log/ks2_ft_%j.out   # path to write stdout, %j will be jobID
+#SBATCH -e log/ks2_ft_%j.err   # path to write stderr, %j will be jobID
+#SBATCH --qos=regular
+#SBATCH --gres=gpu:1
+#SBATCH --nodes=1
+#SBATCH --partition=2080
+#SBATCH --mem=16GB
+
+## Set the python environment you want to use for your code
+PYTHON_VIRTUAL_ENVIRONMENT=s3prl-a6-py39
+CONDA_ROOT=/data/sls/r/u/hengjui/home/miniconda3
+source ${CONDA_ROOT}/etc/profile.d/conda.sh
+conda activate $PYTHON_VIRTUAL_ENVIRONMENT
+
+model_name=dpwavlm
+pretrained_mdl_path=/data/sls/scratch/hengjui/models/DPWavLM-sp0.75.pth
+exp_dir=/data/sls/scratch/hengjui/exp/ssast_ft_exp
+
+dataset=speechcommands
+dataset_mean=-6.845978
+dataset_std=5.5654526
+target_length=128
+noise=True
+tr_data=./data/datafiles/speechcommand_train_data.json
+val_data=./data/datafiles/speechcommand_valid_data.json
+eval_data=./data/datafiles/speechcommand_eval_data.json
+
+bal=none
+lr=2.5e-4
+freqm=48
+timem=48
+mixup=0.6
+epoch=30
+batch_size=128
+fshape=128
+tshape=2
+fstride=128
+tstride=1
+
+task=ft_avgtok
+model_size=base
+head_lr=1
+
+# pretrain_path=./${pretrain_exp}/${pretrain_model}.pth
+# exp_dir=./exp/test01-${dataset}-f$fstride-t$tstride-b$batch_size-lr${lr}-${task}-${model_size}-$pretrain_exp-${pretrain_model}-${head_lr}x-noise${noise}
+exp_dir=${exp_dir}/${dataset}-b${batch_size}-lr${lr}-${task}-${model_name}-${head_lr}x-noise${noise}
+
+CUDA_CACHE_DISABLE=1 python -W ignore ../../run.py --dataset ${dataset} \
+--data-train ${tr_data} --data-val ${val_data} --data-eval ${eval_data} --exp-dir $exp_dir \
+--label-csv ./data/speechcommands_class_labels_indices.csv --n_class 35 \
+--lr $lr --n-epochs ${epoch} --batch-size $batch_size --save_model False \
+--freqm $freqm --timem $timem --mixup ${mixup} --bal ${bal} \
+--tstride $tstride --fstride $fstride --fshape ${fshape} --tshape ${tshape} --warmup True --task ${task} \
+--model_size ${model_size} --adaptschedule False \
+--pretrained_mdl_type dpwavlm \
+--pretrained_mdl_path ${pretrained_mdl_path} \
+--dataset_mean ${dataset_mean} --dataset_std ${dataset_std} --target_length ${target_length} \
+--num_mel_bins 128 --head_lr ${head_lr} --noise ${noise} \
+--lrscheduler_start 5 --lrscheduler_step 1 --lrscheduler_decay 0.85 --wa False --loss BCE --metrics acc

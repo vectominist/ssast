@@ -15,7 +15,7 @@ import torch
 from torch import nn
 import numpy as np
 import pickle
-from torch.cuda.amp import autocast,GradScaler
+from torch.amp import autocast, GradScaler
 
 def train(audio_model, train_loader, test_loader, args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -44,8 +44,19 @@ def train(audio_model, train_loader, test_loader, args):
 
     if not isinstance(audio_model, nn.DataParallel):
         audio_model = nn.DataParallel(audio_model)
+    # if args.ddp:
+    #     audio_model = torch.nn.parallel.DistributedDataParallel(
+    #         audio_model,
+    #         device_ids=[args.local_rank],
+    #         output_device=args.local_rank,
+    #     )
+    # else:
+    #     audio_model = torch.nn.DataParallel(audio_model)
 
     audio_model = audio_model.to(device)
+    if args.use_fp16:
+        scaler = GradScaler()
+
     # Set up the optimizer
     trainables = [p for p in audio_model.parameters() if p.requires_grad]
     print('Total parameter number is : {:.3f} million'.format(sum(p.numel() for p in audio_model.parameters()) / 1e6))
@@ -139,15 +150,26 @@ def train(audio_model, train_loader, test_loader, args):
                     param_group['lr'] = warm_lr
                     print('warm-up learning rate is {:f}'.format(param_group['lr']))
 
-            audio_output = audio_model(audio_input, args.task)
-            if isinstance(loss_fn, torch.nn.CrossEntropyLoss):
-                loss = loss_fn(audio_output, torch.argmax(labels.long(), axis=1))
-            else:
-                loss = loss_fn(audio_output, labels)
+            with autocast(device_type="cuda", enabled=args.use_fp16):
+                audio_output = audio_model(audio_input, args.task)
+                if isinstance(loss_fn, torch.nn.CrossEntropyLoss):
+                    loss = loss_fn(audio_output, torch.argmax(labels.long(), axis=1))
+                else:
+                    loss = loss_fn(audio_output, labels)
 
             optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
+            if args.use_fp16:
+                scaler.scale(loss).backward()
+                if args.clip_grad > 0:
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(audio_model.parameters(), args.clip_grad)
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                if args.clip_grad > 0:
+                    torch.nn.utils.clip_grad_norm_(audio_model.parameters(), args.clip_grad)
+                optimizer.step()
 
             # record loss
             loss_meter.update(loss.item(), B)
@@ -200,9 +222,9 @@ def train(audio_model, train_loader, test_loader, args):
         average_recall = np.mean(middle_rs)
 
         if main_metrics == 'mAP':
-            print("mAP: {:.6f}".format(mAP))
+            print("mAP: {:.4f}".format(mAP * 100))
         else:
-            print("acc: {:.6f}".format(acc))
+            print("acc: {:.4f}".format(acc * 100))
         print("AUC: {:.6f}".format(mAUC))
         print("Avg Precision: {:.6f}".format(average_precision))
         print("Avg Recall: {:.6f}".format(average_recall))
@@ -256,6 +278,8 @@ def train(audio_model, train_loader, test_loader, args):
 
         finish_time = time.time()
         print('epoch {:d} training time: {:.3f}'.format(epoch, finish_time-begin_time))
+        if args.use_fp16:
+            print('current loss scale is {:f}'.format(scaler.get_scale()))
 
         epoch += 1
 
@@ -281,7 +305,7 @@ def train(audio_model, train_loader, test_loader, args):
         wa_result = [mAP, mAUC, average_precision, average_recall, d_prime(mAUC)]
         print('---------------Training Finished---------------')
         print('weighted averaged models results')
-        print("mAP: {:.6f}".format(mAP))
+        print("mAP: {:.4f}".format(mAP * 100))
         print("AUC: {:.6f}".format(mAUC))
         print("Avg Precision: {:.6f}".format(average_precision))
         print("Avg Recall: {:.6f}".format(average_recall))
@@ -289,6 +313,18 @@ def train(audio_model, train_loader, test_loader, args):
         print("train_loss: {:.6f}".format(loss_meter.avg))
         print("valid_loss: {:.6f}".format(valid_loss))
         np.savetxt(exp_dir + '/wa_result.csv', wa_result)
+
+def train_validate_wa(audio_model, test_loader, args):
+    if args.wa == True:
+        args.loss_fn = nn.BCEWithLogitsLoss()
+        stats = validate_wa(audio_model, test_loader, args, args.wa_start, args.wa_end)
+        mAP = np.mean([stat['AP'] for stat in stats])
+        print('------------------------------')
+        print('weighted averaged models results')
+        print(f"wa_start_epoch: {args.wa_start}")
+        print(f"wa_end_epoch: {args.wa_end}")
+        print("mAP: {:.4f}".format(mAP * 100))
+        print()
 
 def validate(audio_model, val_loader, args, epoch):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

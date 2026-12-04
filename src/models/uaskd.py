@@ -35,7 +35,7 @@ class UASKDWrapper(nn.Module):
             mel=x,
             mask=False,
             features_only=True,
-            get_pred_feats=False,
+            # get_pred_feats=False,
         )
 
         x = result["x"]

@@ -6,7 +6,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --nodes=1
 #SBATCH --partition=2080
-#SBATCH --mem=32GB
+#SBATCH --mem=16GB
 
 # set -x
 # comment this line if not running on sls cluster

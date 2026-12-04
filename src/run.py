@@ -7,6 +7,7 @@
 
 import argparse
 import os
+from functools import partial
 import ast
 import pickle
 import sys
@@ -18,7 +19,7 @@ sys.path.append(basepath)
 import dataloader
 from models import ASTModel
 import numpy as np
-from traintest import train, validate
+from traintest import train, validate, train_validate_wa
 from traintest_mask import trainmask
 
 print("I am process %s, running on %s: starting (%s)" % (os.getpid(), os.uname()[1], time.asctime()))
@@ -74,8 +75,9 @@ parser.add_argument("--cluster_factor", type=int, default=3, help="mask cluterin
 parser.add_argument("--epoch_iter", type=int, default=2000, help="for pretraining, how many iterations to verify and save models")
 
 # fine-tuning arguments
-parser.add_argument("--pretrained_mdl_type", type=str, default="ast", help="the pretrained model type, ast or uaskd", choices=["ast", "uaskd", "meldinosr"])
+parser.add_argument("--pretrained_mdl_type", type=str, default="ast", help="the pretrained model type", choices=["ast", "uaskd", "usad", "meldinosr", "s3prl", "wavlm", "dpwavlm", "data2vec2", "atst"])
 parser.add_argument("--pretrained_mdl_path", type=str, default=None, help="the ssl pretrained models path")
+parser.add_argument("--s3prl_upstream_name", type=str, default=None, help="the s3prl upstream name, used only for s3prl models")
 parser.add_argument("--head_lr", type=int, default=1, help="the factor of mlp-head_lr/lr, used in some fine-tuning experiments only")
 parser.add_argument("--noise", help='if augment noise in finetuning', type=ast.literal_eval)
 parser.add_argument("--metrics", type=str, default="mAP", help="the main evaluation metrics in finetuning", choices=["mAP", "acc"])
@@ -86,6 +88,15 @@ parser.add_argument("--wa", help='if do weight averaging in finetuning', type=as
 parser.add_argument("--wa_start", type=int, default=16, help="which epoch to start weight averaging in finetuning")
 parser.add_argument("--wa_end", type=int, default=30, help="which epoch to end weight averaging in finetuning")
 parser.add_argument("--loss", type=str, default="BCE", help="the loss function for finetuning, depend on the task", choices=["BCE", "CE"])
+
+parser.add_argument("--skip_training", type=ast.literal_eval, help="skip training and only run evaluation")
+
+# Training speed optimization
+parser.add_argument("--use_fp16", type=ast.literal_eval, default=False, help="use fp16 for training")
+parser.add_argument("--compile", type=ast.literal_eval, default=False, help="use torch.compile for training")
+parser.add_argument('--clip_grad', type=float, default=-1, help='max norm for gradient clipping; <=0 to disable')
+# parser.add_argument('--local_rank', type=int, default=0)
+# parser.add_argument('--ddp', action="store_true", help='use ddp for training')
 
 args = parser.parse_args()
 
@@ -102,30 +113,45 @@ val_audio_conf = {'num_mel_bins': args.num_mel_bins, 'target_length': args.targe
                   'mode': 'evaluation', 'mean': args.dataset_mean, 'std': args.dataset_std, 'noise': False}
 
 # if use balanced sampling, note - self-supervised pretraining should not use balance sampling as it implicitly leverages the label information.
+return_waveform = args.pretrained_mdl_type in {'s3prl', 'wavlm', 'dpwavlm', 'data2vec2', 'atst'}
 if args.bal == 'bal':
     print('balanced sampler is being used')
     samples_weight = np.loadtxt(args.data_train[:-5]+'_weight.csv', delimiter=',')
     sampler = WeightedRandomSampler(samples_weight, len(samples_weight), replacement=True)
 
     train_loader = torch.utils.data.DataLoader(
-        dataloader.AudioDataset(args.data_train, label_csv=args.label_csv, audio_conf=audio_conf),
-        batch_size=args.batch_size, sampler=sampler, num_workers=args.num_workers, pin_memory=False, drop_last=True)
+        dataloader.AudioDataset(args.data_train, label_csv=args.label_csv, audio_conf=audio_conf, return_waveform=return_waveform),
+        batch_size=args.batch_size, sampler=sampler, num_workers=args.num_workers, pin_memory=True, drop_last=True)
 else:
     print('balanced sampler is not used')
     train_loader = torch.utils.data.DataLoader(
-        dataloader.AudioDataset(args.data_train, label_csv=args.label_csv, audio_conf=audio_conf),
-        batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=False, drop_last=True)
+        dataloader.AudioDataset(args.data_train, label_csv=args.label_csv, audio_conf=audio_conf, return_waveform=return_waveform),
+        batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
 
 val_loader = torch.utils.data.DataLoader(
-    dataloader.AudioDataset(args.data_val, label_csv=args.label_csv, audio_conf=val_audio_conf),
+    dataloader.AudioDataset(args.data_val, label_csv=args.label_csv, audio_conf=val_audio_conf, return_waveform=return_waveform),
     batch_size=args.batch_size * 2, shuffle=False, num_workers=args.num_workers, pin_memory=False)
 
 print('Now train with {:s} with {:d} training samples, evaluate with {:d} samples'.format(args.dataset, len(train_loader.dataset), len(val_loader.dataset)))
 
 if args.pretrained_mdl_type == 'uaskd':
     from models import UASKDWrapper as ASTModel
+elif args.pretrained_mdl_type == 'usad':
+    from models import USADWrapper as ASTModel
 elif args.pretrained_mdl_type == 'meldinosr':
     from models import MelDinosrWrapper as ASTModel
+elif args.pretrained_mdl_type == 's3prl':
+    from models import S3prlWrapper as ASTModel
+    assert args.s3prl_upstream_name is not None, "--s3prl_upstream_name must be provided"
+    ASTModel = partial(ASTModel, upstream_name=args.s3prl_upstream_name)
+elif args.pretrained_mdl_type == 'wavlm':
+    from models import WavLMWrapper as ASTModel
+elif args.pretrained_mdl_type == 'dpwavlm':
+    from models import DpWavlmWrapper as ASTModel
+elif args.pretrained_mdl_type == 'data2vec2':
+    from models import Data2Vec2Wrapper as ASTModel
+elif args.pretrained_mdl_type == 'atst':
+    from models import AtstWrapper as ASTModel
 
 # in the pretraining stage
 if 'pretrain' in args.task:
@@ -145,6 +171,22 @@ else:
 
 if not isinstance(audio_model, torch.nn.DataParallel):
     audio_model = torch.nn.DataParallel(audio_model)
+# if args.ddp:
+#     audio_model = torch.nn.parallel.DistributedDataParallel(
+#         audio_model,
+#         device_ids=[args.local_rank],
+#         output_device=args.local_rank,
+#     )
+# else:
+#     audio_model = torch.nn.DataParallel(audio_model)
+
+if args.compile and hasattr(torch, 'compile'):
+    try:
+        print("Compiling model...")
+        audio_model = torch.compile(audio_model)
+    except Exception as e:
+        print("Failed to compile model: ", e)
+        print("Continuing without compilation...")
 
 print("\nCreating experiment directory: %s" % args.exp_dir)
 if os.path.exists("%s/models" % args.exp_dir) == False:
@@ -153,8 +195,12 @@ with open("%s/args.pkl" % args.exp_dir, "wb") as f:
     pickle.dump(args, f)
 
 if 'pretrain' not in args.task:
-    print('Now starting fine-tuning for {:d} epochs'.format(args.n_epochs))
-    train(audio_model, train_loader, val_loader, args)
+    if not args.skip_training:
+        print('Now starting fine-tuning for {:d} epochs'.format(args.n_epochs))
+        train(audio_model, train_loader, val_loader, args)
+    elif args.wa:
+        print('Now starting weight averaging validation')
+        train_validate_wa(audio_model, val_loader, args)
 else:
     print('Now starting self-supervised pretraining for {:d} epochs'.format(args.n_epochs))
     trainmask(audio_model, train_loader, val_loader, args)
@@ -175,18 +221,18 @@ if args.data_eval != None:
     val_acc = stats[0]['acc']
     val_mAUC = np.mean([stat['auc'] for stat in stats])
     print('---------------evaluate on the validation set---------------')
-    print("Accuracy: {:.6f}".format(val_acc))
+    print("Accuracy: {:.6f} %".format(val_acc * 100))
     print("AUC: {:.6f}".format(val_mAUC))
 
     # test the models on the evaluation set
     eval_loader = torch.utils.data.DataLoader(
-        dataloader.AudioDataset(args.data_eval, label_csv=args.label_csv, audio_conf=val_audio_conf),
+        dataloader.AudioDataset(args.data_eval, label_csv=args.label_csv, audio_conf=val_audio_conf, return_waveform=return_waveform),
         batch_size=args.batch_size*2, shuffle=False, num_workers=args.num_workers, pin_memory=True)
     stats, _ = validate(audio_model, eval_loader, args, 'eval_set')
     eval_acc = stats[0]['acc']
     eval_mAUC = np.mean([stat['auc'] for stat in stats])
     print('---------------evaluate on the test set---------------')
-    print("Accuracy: {:.6f}".format(eval_acc))
+    print("Accuracy: {:.6f} %".format(eval_acc * 100))
     print("AUC: {:.6f}".format(eval_mAUC))
     np.savetxt(args.exp_dir + '/eval_result.csv', [val_acc, val_mAUC, eval_acc, eval_mAUC])
 

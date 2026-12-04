@@ -52,7 +52,7 @@ def preemphasis(signal,coeff=0.97):
     return np.append(signal[0],signal[1:]-coeff*signal[:-1])
 
 class AudioDataset(Dataset):
-    def __init__(self, dataset_json_file, audio_conf, label_csv=None):
+    def __init__(self, dataset_json_file, audio_conf, label_csv=None, return_waveform=False):
         """
         Dataset that manages audio recordings
         :param audio_conf: Dictionary containing the audio loading and preprocessing settings
@@ -92,6 +92,10 @@ class AudioDataset(Dataset):
         self.label_num = len(self.index_dict)
         print('number of classes is {:d}'.format(self.label_num))
 
+        self.return_waveform = return_waveform
+        if self.return_waveform:
+            print('only the waveform will be returned, no fbank will be computed')
+
     def _wav2fbank(self, filename, filename2=None):
         # mixup
         if filename2 == None:
@@ -122,6 +126,21 @@ class AudioDataset(Dataset):
 
             mix_waveform = mix_lambda * waveform1 + (1 - mix_lambda) * waveform2
             waveform = mix_waveform - mix_waveform.mean()
+        
+        if self.return_waveform:
+            waveform = waveform.squeeze(0)
+            target_length = self.audio_conf.get('target_length') * 160
+            n_frames = waveform.shape[0]
+            p = target_length - n_frames
+            # cut and pad
+            if p > 0:
+                waveform = torch.nn.functional.pad(waveform, (0, p))
+            elif p < 0:
+                waveform = waveform[:target_length]
+            if filename2 == None:
+                return waveform, 0
+            else:
+                return waveform, mix_lambda
 
         fbank = torchaudio.compliance.kaldi.fbank(waveform, htk_compat=True, sample_frequency=sr, use_energy=False,
                                                   window_type='hanning', num_mel_bins=self.melbins, dither=0.0, frame_shift=10)
@@ -179,6 +198,9 @@ class AudioDataset(Dataset):
                 label_indices[int(self.index_dict[label_str])] = 1.0
 
             label_indices = torch.FloatTensor(label_indices)
+
+        if self.return_waveform:
+            return fbank, label_indices
 
         # SpecAug, not do for eval set
         freqm = torchaudio.transforms.FrequencyMasking(self.freqm)
